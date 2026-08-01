@@ -3,15 +3,36 @@ name = "polars-workbench"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
-authors = [
-    { name = "Maxime Filippini", email = "maxime.filippini@gmail.com" }
-]
+authors = [{ name = "Maxime Filippini", email = "maxime.filippini@gmail.com" }]
 requires-python = ">=3.13"
-dependencies = [
-    "polars>=1.43.1",
-    "pydantic>=2.13.4",
-]
+dependencies = ["polars>=1.43.1", "pydantic>=2.13.4"]
+
+[project.entry-points."flake8.extension"]
+PWB = "polars_workbench.flake8:Plugin"
 
 [build-system]
 requires = ["uv_build>=0.9.21,<0.10.0"]
 build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pyright>=1.1.411", "pytest>=9.1.1", "ruff>=0.16.1"]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests"]
+exclude = ["tests/fixtures"]
+
+[tool.ruff]
+target-version = "py313"
+extend-exclude = ["tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["B", "E4", "E7", "E9", "F", "I", "SIM"]
+ignore = []
+
+[tool.ruff.lint.isort]
+force-single-line = true
+
+[tool.ty.src]
+exclude = ["tests/fixtures"]
