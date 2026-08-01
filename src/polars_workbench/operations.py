@@ -1,17 +1,20 @@
 import inspect
+from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
 from typing import TypeIs
 from typing import cast
 
 from polars_workbench.typing_ import NamedCallable
-from polars_workbench.typing_ import OperationCallable
 
 
 class OperationKind(StrEnum):
     SOURCE = "source"
     TRANSFORM = "transform"
     SINK = "sink"
+
+
+type OperationCallable = Callable[..., Any]
 
 
 class WorkflowAuthoringError(RuntimeError):
