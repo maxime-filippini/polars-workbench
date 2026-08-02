@@ -3,6 +3,7 @@ import inspect
 import tokenize
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from typing import cast
 
@@ -314,9 +315,19 @@ def _capture_callsite(call_name: str) -> tuple[str, SourceSpan]:
                 f"expected exactly one matching call, matched {len(matches)}"
             )
 
-        return module, SourceSpan(
-            row=positions.lineno,
-            column=positions.col_offset + 1,
+        call = matches[0]
+        if call.end_lineno is None or call.end_col_offset is None:
+            raise DecisionTreeSourceError(
+                f"Cannot capture source for {call_name}(): call end is unavailable"
+            )
+        row, column = _call_start(call, call_name=call_name)
+        return module, _source_span(
+            source_file=source_file,
+            source=source,
+            row=row,
+            column=column,
+            end_row=call.end_lineno,
+            end_column=call.end_col_offset,
         )
     finally:
         del frame
@@ -343,6 +354,63 @@ def _matching_calls(
         matches.append(node)
 
     return tuple(matches)
+
+
+def _call_start(call: ast.Call, *, call_name: str) -> tuple[int, int]:
+    function = call.func
+    if isinstance(function, ast.Name):
+        return function.lineno, function.col_offset
+    if (
+        isinstance(function, ast.Attribute)
+        and function.attr == call_name
+        and function.end_lineno is not None
+        and function.end_col_offset is not None
+    ):
+        return (
+            function.end_lineno,
+            function.end_col_offset - len(call_name.encode("utf-8")),
+        )
+    raise DecisionTreeSourceError(
+        f"Cannot capture source for {call_name}(): matched syntax is not that call"
+    )
+
+
+def _source_span(
+    *,
+    source_file: str,
+    source: str,
+    row: int,
+    column: int,
+    end_row: int,
+    end_column: int,
+) -> SourceSpan:
+    lines = source.splitlines(keepends=True)
+    start_offset = _character_offset(lines[row - 1], column)
+    end_offset = _character_offset(lines[end_row - 1], end_column)
+
+    if row == end_row:
+        text = lines[row - 1][start_offset:end_offset]
+    else:
+        text = "".join(
+            (
+                lines[row - 1][start_offset:],
+                *lines[row : end_row - 1],
+                lines[end_row - 1][:end_offset],
+            )
+        )
+
+    return SourceSpan(
+        file=str(Path(source_file).resolve()),
+        row=row,
+        column=start_offset + 1,
+        end_row=end_row,
+        end_column=end_offset + 1,
+        text=text,
+    )
+
+
+def _character_offset(line: str, byte_offset: int) -> int:
+    return len(line.encode("utf-8")[:byte_offset].decode("utf-8"))
 
 
 def _expr(
