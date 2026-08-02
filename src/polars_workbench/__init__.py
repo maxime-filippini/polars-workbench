@@ -1,3 +1,5 @@
+from polars_workbench.decision_tree import DecisionTreeTransform
+from polars_workbench.decision_tree import decision_tree
 from polars_workbench.operations import Operation
 from polars_workbench.operations import OperationKind
 from polars_workbench.operations import PhantomDataframe
@@ -22,6 +24,7 @@ from polars_workbench.workflow import workflow
 __all__ = [
     "BaseContext",
     "CompiledWorkflow",
+    "DecisionTreeTransform",
     "NodeOutput",
     "Operation",
     "OperationKind",
@@ -36,6 +39,7 @@ __all__ = [
     "WorkflowAuthoringError",
     "WorkflowCompilationError",
     "WorkflowSyntaxError",
+    "decision_tree",
     "sink",
     "source",
     "transform",

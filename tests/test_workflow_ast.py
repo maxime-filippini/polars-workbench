@@ -10,6 +10,8 @@ from polars_workbench import WorkflowCompilationError
 from polars_workbench import WorkflowSyntaxError
 from tests.fixtures.workflow.callable_object import CallableWorkflow
 from tests.fixtures.workflow.conditional_sink import conditional_sink
+from tests.fixtures.workflow.decision_tree import classify_customer
+from tests.fixtures.workflow.decision_tree import decision_tree_workflow
 from tests.fixtures.workflow.multiple_sinks import multiple_sinks
 from tests.fixtures.workflow.report import report
 from tests.fixtures.workflow.shared import ReportContext
@@ -94,6 +96,27 @@ def test_compile_collects_multiple_sinks_without_walking_from_them() -> None:
     ]
     assert compiled.sinks == ("write_table", "write_table-2")
     assert compiled.nodes[1].inputs == compiled.nodes[2].inputs == ("current",)
+
+
+def test_compile_treats_a_decision_tree_as_a_transform() -> None:
+    compiled = decision_tree_workflow.compile(
+        {
+            "input_path": "current.parquet",
+            "output_path": "report.parquet",
+            "include_archive": False,
+        }
+    )
+
+    assert [node.id for node in compiled.nodes] == [
+        "df",
+        "classified_df",
+        "write_table",
+    ]
+    assert compiled.nodes[1].kind is OperationKind.TRANSFORM
+    assert compiled.nodes[1].operation_id == classify_customer.id
+    assert compiled.nodes[1].inputs == ("df",)
+    assert compiled.nodes[1].kwargs == {"output_column": "segment"}
+    assert compiled.bindings[classify_customer.id] is classify_customer
 
 
 def test_rejects_arbitrary_calls_even_in_an_unselected_branch() -> None:
