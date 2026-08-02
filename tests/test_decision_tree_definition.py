@@ -9,6 +9,7 @@ from typing import cast
 import polars as pl
 import pytest
 
+from polars_workbench import SourceSpan
 from polars_workbench.decision_tree import DecisionCase
 from polars_workbench.decision_tree import DecisionOutcome
 from polars_workbench.decision_tree import DecisionTreeDefinition
@@ -16,7 +17,6 @@ from polars_workbench.decision_tree import DecisionTreeReference
 from polars_workbench.decision_tree import DecisionTreeSourceError
 from polars_workbench.decision_tree import DecisionTreeTransform
 from polars_workbench.decision_tree import decision_tree
-from polars_workbench.definitions import SourceSpan
 from tests.fixtures import decision_tree_definition as definition_fixture
 from tests.fixtures import decision_tree_definition_helper as definition_helper
 from tests.fixtures.decision_tree_definition import classification

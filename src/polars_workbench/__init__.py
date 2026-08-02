@@ -6,6 +6,7 @@ from polars_workbench.decision_tree import DecisionTreeReference
 from polars_workbench.decision_tree import DecisionTreeSourceError
 from polars_workbench.decision_tree import DecisionTreeTransform
 from polars_workbench.decision_tree import decision_tree
+from polars_workbench.definitions import SourceSpan
 from polars_workbench.operations import Operation
 from polars_workbench.operations import OperationKind
 from polars_workbench.operations import PhantomDataframe
@@ -40,6 +41,7 @@ __all__ = [
     "Sink",
     "Source",
     "SourceLocation",
+    "SourceSpan",
     "Transform",
     "Workflow",
     "WorkflowAuthoringError",
