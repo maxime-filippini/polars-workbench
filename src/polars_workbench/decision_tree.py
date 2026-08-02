@@ -1,4 +1,6 @@
+import ast
 import inspect
+import tokenize
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -45,6 +47,10 @@ class DecisionTreeDefinition:
     module: str
     source: SourceSpan
     root: DecisionCase
+
+
+class DecisionTreeSourceError(RuntimeError):
+    """The exact source of a decision-tree declaration could not be captured."""
 
 
 @dataclass(frozen=True)
@@ -149,7 +155,7 @@ class PendingThen:
         id: str | None = None,
         label: str | None = None,
     ) -> "TernaryExpression":
-        _, source = _capture_callsite()
+        _, source = _capture_callsite("then")
         result = _as_node(
             value,
             id=id,
@@ -177,7 +183,7 @@ class TernaryExpression:
         id: str | None = None,
         label: str | None = None,
     ) -> PendingThen:
-        _, source = _capture_callsite()
+        _, source = _capture_callsite("when")
         return PendingThen(
             cases=self.cases,
             condition=_expr(condition, id=id, label=label, source=source),
@@ -191,7 +197,7 @@ class TernaryExpression:
         id: str | None = None,
         label: str | None = None,
     ) -> DecisionTreeTransform:
-        _, source = _capture_callsite()
+        _, source = _capture_callsite("otherwise")
         root: _DecisionNode = _as_node(
             value,
             id=id,
@@ -219,7 +225,7 @@ class DecisionTreeBuilder:
         id: str | None = None,
         label: str | None = None,
     ) -> PendingThen:
-        _, source = _capture_callsite()
+        _, source = _capture_callsite("when")
         return PendingThen(
             cases=(),
             condition=_expr(condition, id=id, label=label, source=source),
@@ -232,7 +238,7 @@ def decision_tree(
 ) -> DecisionTreeBuilder:
     """Start declaring a named decision-tree transform."""
 
-    module, source = _capture_callsite()
+    module, source = _capture_callsite("decision_tree")
 
     # This runs upon completion of the tree definition.
     def complete(root: _DecisionCase) -> DecisionTreeTransform:
@@ -246,7 +252,7 @@ def decision_tree(
     return DecisionTreeBuilder(complete=complete)
 
 
-def _capture_callsite() -> tuple[str, SourceSpan]:
+def _capture_callsite(call_name: str) -> tuple[str, SourceSpan]:
     frame = inspect.currentframe()
     try:
         caller = (
@@ -255,19 +261,88 @@ def _capture_callsite() -> tuple[str, SourceSpan]:
             else None
         )
         if caller is None:
-            raise RuntimeError("Cannot locate the decision-tree declaration")
+            raise DecisionTreeSourceError(
+                f"Cannot capture source for {call_name}(): caller frame is unavailable"
+            )
 
-        module = cast(str, caller.f_globals.get("__name__", "__main__"))
+        module = caller.f_globals.get("__name__")
+        if not isinstance(module, str):
+            raise DecisionTreeSourceError(
+                f"Cannot capture source for {call_name}(): caller module is unavailable"
+            )
+
         positions = inspect.getframeinfo(caller, context=0).positions
-        if positions is None:
-            row = caller.f_lineno
-            column = 1
-        else:
-            row = positions.lineno if positions.lineno is not None else caller.f_lineno
-            column = positions.col_offset + 1 if positions.col_offset is not None else 1
-        return module, SourceSpan(row=row, column=column)
+        if (
+            positions is None
+            or positions.lineno is None
+            or positions.end_lineno is None
+            or positions.col_offset is None
+            or positions.end_col_offset is None
+        ):
+            raise DecisionTreeSourceError(
+                f"Cannot capture source for {call_name}(): exact call position is "
+                "unavailable"
+            )
+
+        source_file = inspect.getsourcefile(caller)
+        if source_file is None:
+            raise DecisionTreeSourceError(
+                f"Cannot capture source for {call_name}(): source file is unavailable"
+            )
+
+        try:
+            with tokenize.open(source_file) as source_stream:
+                source = source_stream.read()
+            syntax_tree = ast.parse(source, filename=source_file)
+        except (OSError, SyntaxError, UnicodeError) as error:
+            raise DecisionTreeSourceError(
+                f"Cannot capture source for {call_name}() at {source_file}: "
+                f"source file cannot be read or parsed: {error}"
+            ) from error
+
+        matches = _matching_calls(
+            syntax_tree,
+            line=positions.lineno,
+            column=positions.col_offset,
+            end_line=positions.end_lineno,
+            end_column=positions.end_col_offset,
+        )
+        if len(matches) != 1:
+            raise DecisionTreeSourceError(
+                f"Cannot capture source for {call_name}() at "
+                f"{source_file}:{positions.lineno}:{positions.col_offset + 1}: "
+                f"expected exactly one matching call, matched {len(matches)}"
+            )
+
+        return module, SourceSpan(
+            row=positions.lineno,
+            column=positions.col_offset + 1,
+        )
     finally:
         del frame
+
+
+def _matching_calls(
+    syntax_tree: ast.Module,
+    *,
+    line: int,
+    column: int,
+    end_line: int,
+    end_column: int,
+) -> tuple[ast.Call, ...]:
+    position = (line, column)
+    matches: list[ast.Call] = []
+
+    for node in ast.walk(syntax_tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if node.end_lineno != end_line or node.end_col_offset != end_column:
+            continue
+        if not (node.lineno, node.col_offset) <= position < (end_line, end_column):
+            continue
+        matches.append(node)
+
+    return tuple(matches)
 
 
 def _expr(

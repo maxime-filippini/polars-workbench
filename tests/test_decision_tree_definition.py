@@ -1,13 +1,18 @@
+import ast
+import importlib
 from dataclasses import fields
 from dataclasses import is_dataclass
 from typing import Any
+from typing import cast
 
 import polars as pl
+import pytest
 
 from polars_workbench.decision_tree import DecisionCase
 from polars_workbench.decision_tree import DecisionOutcome
 from polars_workbench.decision_tree import DecisionTreeDefinition
 from polars_workbench.decision_tree import DecisionTreeReference
+from polars_workbench.decision_tree import DecisionTreeSourceError
 from polars_workbench.decision_tree import DecisionTreeTransform
 from polars_workbench.decision_tree import decision_tree
 
@@ -52,6 +57,51 @@ def test_public_decision_tree_values_are_non_executable() -> None:
 
     assert isinstance(DecisionTreeTransform.definition, property)
     assert DecisionTreeTransform.definition.fset is None
+
+
+def test_source_capture_rejects_unavailable_source() -> None:
+    dynamic_declaration = compile(
+        'decision_tree("dynamic")',
+        "<dynamic-decision-tree>",
+        "eval",
+    )
+
+    with pytest.raises(DecisionTreeSourceError, match="source file"):
+        eval(
+            dynamic_declaration,
+            {"__name__": "dynamic_decision_tree", "decision_tree": decision_tree},
+        )
+
+
+def test_source_capture_accepts_an_aliased_declaration_function() -> None:
+    start_tree = decision_tree
+
+    tree = (
+        start_tree("aliased")
+        .when(pl.col("matches"))
+        .then(pl.lit("yes"))
+        .otherwise(pl.lit("no"))
+    )
+
+    assert tree.definition.id == f"{__name__}:aliased"
+
+
+@pytest.mark.parametrize("match_count", [0, 2])
+def test_source_capture_requires_exactly_one_matching_call(
+    monkeypatch: pytest.MonkeyPatch,
+    match_count: int,
+) -> None:
+    expression = cast(ast.Expr, ast.parse('decision_tree("ambiguous")').body[0])
+    call = cast(ast.Call, expression.value)
+
+    def matching_calls(*args: Any, **kwargs: Any) -> tuple[ast.Call, ...]:
+        return (call,) * match_count
+
+    decision_tree_module = importlib.import_module("polars_workbench.decision_tree")
+    monkeypatch.setattr(decision_tree_module, "_matching_calls", matching_calls)
+
+    with pytest.raises(DecisionTreeSourceError, match=f"matched {match_count}"):
+        decision_tree("ambiguous")
 
 
 def _values(value: Any) -> tuple[Any, ...]:
