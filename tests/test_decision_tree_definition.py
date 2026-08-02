@@ -10,6 +10,7 @@ import pytest
 
 from polars_workbench import SourceSpan
 from polars_workbench.decision_tree import DecisionCase
+from polars_workbench.decision_tree import DecisionNode
 from polars_workbench.decision_tree import DecisionOutcome
 from polars_workbench.decision_tree import DecisionTreeDefinition
 from polars_workbench.decision_tree import DecisionTreeReference
@@ -49,6 +50,8 @@ def test_public_decision_tree_values_are_non_executable() -> None:
     assert isinstance(definition.root.otherwise.then, DecisionTreeReference)
     assert definition.root.otherwise.then.node_id == "node-4"
     assert definition.root.otherwise.then.definition_id == priority.definition.id
+    assert not hasattr(definition.root.otherwise.then, "tree")
+    assert not hasattr(definition.root.otherwise.then, "root")
     assert isinstance(definition.root.otherwise.otherwise, DecisionOutcome)
     assert definition.root.otherwise.otherwise.node_id == "node-5"
     assert definition.root.otherwise.otherwise.id == "international"
@@ -60,6 +63,120 @@ def test_public_decision_tree_values_are_non_executable() -> None:
 
     assert isinstance(DecisionTreeTransform.definition, property)
     assert DecisionTreeTransform.definition.fset is None
+
+
+def test_missing_metadata_is_none_and_duplicate_display_metadata_is_allowed() -> None:
+    without_metadata = (
+        decision_tree("without_metadata")
+        .when(pl.col("matches"))
+        .then(pl.lit("yes"))
+        .otherwise(pl.lit("no"))
+    ).definition
+    assert without_metadata.root.id is None
+    assert without_metadata.root.label is None
+    assert isinstance(without_metadata.root.then, DecisionOutcome)
+    assert without_metadata.root.then.id is None
+    assert without_metadata.root.then.label is None
+    assert isinstance(without_metadata.root.otherwise, DecisionOutcome)
+    assert without_metadata.root.otherwise.id is None
+    assert without_metadata.root.otherwise.label is None
+
+    with_duplicates = (
+        decision_tree("with_duplicate_metadata")
+        .when(pl.col("first"), id="duplicate", label="Duplicate")
+        .then(pl.lit("first"), id="duplicate", label="Duplicate")
+        .when(pl.col("second"), id="duplicate", label="Duplicate")
+        .then(pl.lit("second"), id="duplicate", label="Duplicate")
+        .otherwise(pl.lit("other"), id="duplicate", label="Duplicate")
+    ).definition
+    nodes = _nodes(with_duplicates.root)
+    assert tuple(
+        node.id for node in nodes if not isinstance(node, DecisionTreeReference)
+    ) == (
+        "duplicate",
+        "duplicate",
+        "duplicate",
+        "duplicate",
+        "duplicate",
+    )
+    assert tuple(
+        node.label for node in nodes if not isinstance(node, DecisionTreeReference)
+    ) == (
+        "Duplicate",
+        "Duplicate",
+        "Duplicate",
+        "Duplicate",
+        "Duplicate",
+    )
+
+
+@pytest.mark.parametrize(("id", "label"), [("", None), (None, "")])
+def test_empty_expression_metadata_is_rejected(
+    id: str | None,
+    label: str | None,
+) -> None:
+    with pytest.raises(ValueError, match="cannot be empty"):
+        decision_tree("invalid_condition_metadata").when(
+            pl.col("matches"),
+            id=id,
+            label=label,
+        )
+
+    pending_then = decision_tree("invalid_then_metadata").when(pl.col("matches"))
+    with pytest.raises(ValueError, match="cannot be empty"):
+        pending_then.then(pl.lit("yes"), id=id, label=label)
+
+    ternary = (
+        decision_tree("invalid_otherwise_metadata")
+        .when(pl.col("matches"))
+        .then(pl.lit("yes"))
+    )
+    with pytest.raises(ValueError, match="cannot be empty"):
+        ternary.otherwise(pl.lit("no"), id=id, label=label)
+
+
+def test_node_ids_are_unique_preorder_and_independent_of_source() -> None:
+    nodes = _nodes(classification.definition.root)
+    assert tuple(node.node_id for node in nodes) == (
+        "node-1",
+        "node-2",
+        "node-3",
+        "node-4",
+        "node-5",
+    )
+    assert len({node.node_id for node in nodes}) == len(nodes)
+
+    compact = (
+        decision_tree("compact_node_ids")
+        .when(pl.col("matches"))
+        .then(pl.lit("yes"))
+        .otherwise(pl.lit("no"))
+    )
+    expanded = (
+        decision_tree(
+            "expanded_node_ids",
+        )
+        .when(
+            pl.col("matches"),
+        )
+        .then(
+            pl.lit("yes"),
+        )
+        .otherwise(
+            pl.lit("no"),
+        )
+    )
+    assert compact.definition.root.source != expanded.definition.root.source
+    assert tuple(node.node_id for node in _nodes(compact.definition.root)) == (
+        "node-1",
+        "node-2",
+        "node-3",
+    )
+    assert tuple(node.node_id for node in _nodes(expanded.definition.root)) == (
+        "node-1",
+        "node-2",
+        "node-3",
+    )
 
 
 def test_multiline_fixture_has_exact_source_spans() -> None:
@@ -303,3 +420,9 @@ def _values(value: Any) -> tuple[Any, ...]:
             for nested in _values(getattr(value, field.name))
         ),
     )
+
+
+def _nodes(node: DecisionNode) -> tuple[DecisionNode, ...]:
+    if not isinstance(node, DecisionCase):
+        return (node,)
+    return (node, *_nodes(node.then), *_nodes(node.otherwise))
