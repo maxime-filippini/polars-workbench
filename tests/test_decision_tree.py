@@ -92,7 +92,7 @@ def test_auto_wraps_expressions_and_renders_them_as_opaque() -> None:
 
     assert rendered == {
         "kind": "decision_tree",
-        "operation_id": "polars_workbench.decision_tree:classification",
+        "operation_id": f"{__name__}:classification",
         "name": "classification",
         "root": {
             "kind": "case",

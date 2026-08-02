@@ -50,6 +50,7 @@ class DecisionTreeDefinition:
 @dataclass(frozen=True)
 class _Expression:
     expr: pl.Expr
+    source: SourceSpan
     id: str | None = None
     label: str | None = None
 
@@ -66,9 +67,15 @@ class _DecisionCase:
     otherwise: "_DecisionNode"
 
 
+@dataclass(frozen=True)
+class _DecisionTreeReference:
+    tree: "DecisionTreeTransform"
+    source: SourceSpan
+
+
 type _ClientExpression = dict[str, str | bool]
 type _ClientDecisionNode = dict[str, Any]
-type _DecisionNode = _DecisionCase | _DecisionOutcome | DecisionTreeTransform
+type _DecisionNode = _DecisionCase | _DecisionOutcome | _DecisionTreeReference
 type _DecisionValue = pl.Expr | DecisionTreeTransform
 
 
@@ -80,6 +87,7 @@ class DecisionTreeTransform(Transform):
         *,
         module: str,
         name: str,
+        source: SourceSpan,
         root: _DecisionCase,
     ) -> None:
         self._root = root
@@ -102,6 +110,17 @@ class DecisionTreeTransform(Transform):
         apply_decision_tree.__qualname__ = name
 
         super().__init__(apply_decision_tree)
+        self._definition = _build_definition(
+            definition_id=self.id,
+            module=module,
+            name=name,
+            source=source,
+            root=root,
+        )
+
+    @property
+    def definition(self) -> DecisionTreeDefinition:
+        return self._definition
 
     def to_expression(self) -> pl.Expr:
         return _to_expression(self._root)
@@ -130,7 +149,14 @@ class PendingThen:
         id: str | None = None,
         label: str | None = None,
     ) -> "TernaryExpression":
-        result = _as_node(value, id=id, label=label, position="then")
+        _, source = _capture_callsite()
+        result = _as_node(
+            value,
+            id=id,
+            label=label,
+            position="then",
+            source=source,
+        )
         return TernaryExpression(
             cases=(*self.cases, (self.condition, result)),
             complete=self.complete,
@@ -151,9 +177,10 @@ class TernaryExpression:
         id: str | None = None,
         label: str | None = None,
     ) -> PendingThen:
+        _, source = _capture_callsite()
         return PendingThen(
             cases=self.cases,
-            condition=_expr(condition, id=id, label=label),
+            condition=_expr(condition, id=id, label=label, source=source),
             complete=self.complete,
         )
 
@@ -164,11 +191,13 @@ class TernaryExpression:
         id: str | None = None,
         label: str | None = None,
     ) -> DecisionTreeTransform:
+        _, source = _capture_callsite()
         root: _DecisionNode = _as_node(
             value,
             id=id,
             label=label,
             position="otherwise",
+            source=source,
         )
         for condition, result in reversed(self.cases):
             root = _DecisionCase(
@@ -190,9 +219,10 @@ class DecisionTreeBuilder:
         id: str | None = None,
         label: str | None = None,
     ) -> PendingThen:
+        _, source = _capture_callsite()
         return PendingThen(
             cases=(),
-            condition=_expr(condition, id=id, label=label),
+            condition=_expr(condition, id=id, label=label, source=source),
             complete=self.complete,
         )
 
@@ -202,30 +232,42 @@ def decision_tree(
 ) -> DecisionTreeBuilder:
     """Start declaring a named decision-tree transform."""
 
+    module, source = _capture_callsite()
+
     # This runs upon completion of the tree definition.
     def complete(root: _DecisionCase) -> DecisionTreeTransform:
         return DecisionTreeTransform(
-            module=_define_module(),
+            module=module,
             name=name,
+            source=source,
             root=root,
         )
 
     return DecisionTreeBuilder(complete=complete)
 
 
-def _define_module():
+def _capture_callsite() -> tuple[str, SourceSpan]:
     frame = inspect.currentframe()
     try:
-        caller = frame.f_back if frame is not None else None
-        module = (
-            cast(str, caller.f_globals.get("__name__", "__main__"))
-            if caller is not None
-            else "__main__"
+        caller = (
+            frame.f_back.f_back
+            if frame is not None and frame.f_back is not None
+            else None
         )
+        if caller is None:
+            raise RuntimeError("Cannot locate the decision-tree declaration")
+
+        module = cast(str, caller.f_globals.get("__name__", "__main__"))
+        positions = inspect.getframeinfo(caller, context=0).positions
+        if positions is None:
+            row = caller.f_lineno
+            column = 1
+        else:
+            row = positions.lineno if positions.lineno is not None else caller.f_lineno
+            column = positions.col_offset + 1 if positions.col_offset is not None else 1
+        return module, SourceSpan(row=row, column=column)
     finally:
         del frame
-
-    return module
 
 
 def _expr(
@@ -233,6 +275,7 @@ def _expr(
     *,
     id: str | None,
     label: str | None,
+    source: SourceSpan,
 ) -> _Expression:
     if not isinstance(expr, pl.Expr):
         raise TypeError("A decision-tree value must be a Polars expression")
@@ -240,7 +283,7 @@ def _expr(
         raise ValueError("A decision-tree expression id cannot be empty")
     if label == "":
         raise ValueError("A decision-tree expression label cannot be empty")
-    return _Expression(expr=expr, id=id, label=label)
+    return _Expression(expr=expr, source=source, id=id, label=label)
 
 
 def _as_node(
@@ -249,16 +292,17 @@ def _as_node(
     id: str | None,
     label: str | None,
     position: str,
+    source: SourceSpan,
 ) -> _DecisionNode:
     if isinstance(value, pl.Expr):
-        return _DecisionOutcome(_expr(value, id=id, label=label))
+        return _DecisionOutcome(_expr(value, id=id, label=label, source=source))
 
     if isinstance(value, DecisionTreeTransform):
         if id is not None or label is not None:
             raise ValueError(
                 f"A decision tree passed to {position} already owns its metadata"
             )
-        return value
+        return _DecisionTreeReference(tree=value, source=source)
 
     raise TypeError(
         f"A {position} value must be a Polars expression or decision-tree transform"
@@ -268,8 +312,8 @@ def _as_node(
 def _to_expression(node: _DecisionNode) -> pl.Expr:
     if isinstance(node, _DecisionOutcome):
         return node.value.expr
-    if isinstance(node, DecisionTreeTransform):
-        return node.to_expression()
+    if isinstance(node, _DecisionTreeReference):
+        return node.tree.to_expression()
 
     expression = pl.when(node.condition.expr).then(_to_expression(node.then))
     otherwise = node.otherwise
@@ -281,6 +325,52 @@ def _to_expression(node: _DecisionNode) -> pl.Expr:
         otherwise = otherwise.otherwise
 
     return expression.otherwise(_to_expression(otherwise))
+
+
+def _build_definition(
+    *,
+    definition_id: str,
+    module: str,
+    name: str,
+    source: SourceSpan,
+    root: _DecisionCase,
+) -> DecisionTreeDefinition:
+    next_id = 0
+
+    def convert(node: _DecisionNode) -> DecisionNode:
+        nonlocal next_id
+        next_id += 1
+        node_id = f"node-{next_id}"
+
+        if isinstance(node, _DecisionOutcome):
+            return DecisionOutcome(
+                node_id=node_id,
+                source=node.value.source,
+                id=node.value.id,
+                label=node.value.label,
+            )
+        if isinstance(node, _DecisionTreeReference):
+            return DecisionTreeReference(
+                node_id=node_id,
+                definition_id=node.tree.definition.id,
+                source=node.source,
+            )
+        return DecisionCase(
+            node_id=node_id,
+            source=node.condition.source,
+            then=convert(node.then),
+            otherwise=convert(node.otherwise),
+            id=node.condition.id,
+            label=node.condition.label,
+        )
+
+    return DecisionTreeDefinition(
+        id=definition_id,
+        name=name,
+        module=module,
+        source=source,
+        root=cast(DecisionCase, convert(root)),
+    )
 
 
 # TODO: Maybe move somewhere else?
@@ -302,13 +392,13 @@ def _render_node(node: _DecisionNode, *, path: str) -> _ClientDecisionNode:
             "path": path,
             "value": _render_expression(node.value),
         }
-    if isinstance(node, DecisionTreeTransform):
+    if isinstance(node, _DecisionTreeReference):
         return {
             "kind": "decision_tree",
             "path": path,
-            "operation_id": node.id,
-            "name": node.name,
-            "root": _render_node(node._root, path=f"{path}.root"),
+            "operation_id": node.tree.id,
+            "name": node.tree.name,
+            "root": _render_node(node.tree._root, path=f"{path}.root"),
         }
 
     return {

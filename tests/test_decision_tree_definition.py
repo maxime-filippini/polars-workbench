@@ -8,42 +8,50 @@ from polars_workbench.decision_tree import DecisionCase
 from polars_workbench.decision_tree import DecisionOutcome
 from polars_workbench.decision_tree import DecisionTreeDefinition
 from polars_workbench.decision_tree import DecisionTreeReference
-from polars_workbench.definitions import SourceSpan
+from polars_workbench.decision_tree import DecisionTreeTransform
+from polars_workbench.decision_tree import decision_tree
 
 
 def test_public_decision_tree_values_are_non_executable() -> None:
-    source = SourceSpan(row=1, column=1)
-    outcome = DecisionOutcome(
-        node_id="outcome-1",
-        source=source,
-        id="approved",
-        label="Approved",
+    priority = (
+        decision_tree("priority")
+        .when(pl.col("score") >= 80, label="High score")
+        .then(pl.lit("priority"), id="priority", label="Priority")
+        .otherwise(pl.lit("standard"), label="Standard")
     )
-    reference = DecisionTreeReference(
-        node_id="reference-1",
-        definition_id="tests.fixtures:priority",
-        source=source,
-    )
-    root = DecisionCase(
-        node_id="case-1",
-        source=source,
-        then=reference,
-        otherwise=outcome,
-        id="is_approved",
-        label="Is approved",
-    )
-    definition = DecisionTreeDefinition(
-        id="tests.fixtures:classification",
-        name="classification",
-        module="tests.fixtures",
-        source=source,
-        root=root,
+    classification = (
+        decision_tree("classification")
+        .when(pl.col("country") == "FR", id="is_french", label="Is French")
+        .then(priority)
+        .otherwise(pl.lit("international"), label="International")
     )
 
-    assert definition.root.then == reference
-    assert reference.definition_id == "tests.fixtures:priority"
-    assert outcome.id == "approved"
+    definition = classification.definition
+
+    assert definition is classification.definition
+    assert isinstance(definition, DecisionTreeDefinition)
+    assert definition.id == f"{__name__}:classification"
+    assert definition.name == "classification"
+    assert definition.module == __name__
+    assert definition.source.row > 0
+    assert definition.source.column > 0
+    assert isinstance(definition.root, DecisionCase)
+    assert definition.root.node_id == "node-1"
+    assert definition.root.id == "is_french"
+    assert definition.root.label == "Is French"
+    assert isinstance(definition.root.then, DecisionTreeReference)
+    assert definition.root.then.node_id == "node-2"
+    assert definition.root.then.definition_id == priority.definition.id
+    assert isinstance(definition.root.otherwise, DecisionOutcome)
+    assert definition.root.otherwise.node_id == "node-3"
+    assert definition.root.otherwise.label == "International"
     assert not any(isinstance(value, pl.Expr) for value in _values(definition))
+    assert not any(
+        isinstance(value, DecisionTreeTransform) for value in _values(definition)
+    )
+
+    assert isinstance(DecisionTreeTransform.definition, property)
+    assert DecisionTreeTransform.definition.fset is None
 
 
 def _values(value: Any) -> tuple[Any, ...]:
