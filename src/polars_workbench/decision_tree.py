@@ -6,7 +6,45 @@ from typing import cast
 
 import polars as pl
 
+from polars_workbench.definitions import SourceSpan
 from polars_workbench.operations import Transform
+
+
+@dataclass(frozen=True)
+class DecisionOutcome:
+    node_id: str
+    source: SourceSpan
+    id: str | None = None
+    label: str | None = None
+
+
+@dataclass(frozen=True)
+class DecisionTreeReference:
+    node_id: str
+    definition_id: str
+    source: SourceSpan
+
+
+@dataclass(frozen=True)
+class DecisionCase:
+    node_id: str
+    source: SourceSpan
+    then: "DecisionNode"
+    otherwise: "DecisionNode"
+    id: str | None = None
+    label: str | None = None
+
+
+type DecisionNode = DecisionCase | DecisionOutcome | DecisionTreeReference
+
+
+@dataclass(frozen=True)
+class DecisionTreeDefinition:
+    id: str
+    name: str
+    module: str
+    source: SourceSpan
+    root: DecisionCase
 
 
 @dataclass(frozen=True)
@@ -17,21 +55,21 @@ class _Expression:
 
 
 @dataclass(frozen=True)
-class DecisionOutcome:
+class _DecisionOutcome:
     value: _Expression
 
 
 @dataclass(frozen=True)
-class DecisionCase:
+class _DecisionCase:
     condition: _Expression
-    then: "DecisionNode"
-    otherwise: "DecisionNode"
+    then: "_DecisionNode"
+    otherwise: "_DecisionNode"
 
 
 type _ClientExpression = dict[str, str | bool]
 type _ClientDecisionNode = dict[str, Any]
-type DecisionNode = DecisionCase | DecisionOutcome | DecisionTreeTransform
-type DecisionValue = pl.Expr | DecisionTreeTransform
+type _DecisionNode = _DecisionCase | _DecisionOutcome | DecisionTreeTransform
+type _DecisionValue = pl.Expr | DecisionTreeTransform
 
 
 class DecisionTreeTransform(Transform):
@@ -42,7 +80,7 @@ class DecisionTreeTransform(Transform):
         *,
         module: str,
         name: str,
-        root: DecisionCase,
+        root: _DecisionCase,
     ) -> None:
         self._root = root
 
@@ -81,13 +119,13 @@ class DecisionTreeTransform(Transform):
 
 @dataclass(frozen=True)
 class PendingThen:
-    cases: tuple[tuple[_Expression, DecisionNode], ...]
+    cases: tuple[tuple[_Expression, _DecisionNode], ...]
     condition: _Expression
-    complete: Callable[[DecisionCase], DecisionTreeTransform]
+    complete: Callable[[_DecisionCase], DecisionTreeTransform]
 
     def then(
         self,
-        value: DecisionValue,
+        value: _DecisionValue,
         *,
         id: str | None = None,
         label: str | None = None,
@@ -103,8 +141,8 @@ class PendingThen:
 class TernaryExpression:
     """A complete ternary expression."""
 
-    cases: tuple[tuple[_Expression, DecisionNode], ...]
-    complete: Callable[[DecisionCase], DecisionTreeTransform]
+    cases: tuple[tuple[_Expression, _DecisionNode], ...]
+    complete: Callable[[_DecisionCase], DecisionTreeTransform]
 
     def when(
         self,
@@ -121,29 +159,29 @@ class TernaryExpression:
 
     def otherwise(
         self,
-        value: DecisionValue,
+        value: _DecisionValue,
         *,
         id: str | None = None,
         label: str | None = None,
     ) -> DecisionTreeTransform:
-        root: DecisionNode = _as_node(
+        root: _DecisionNode = _as_node(
             value,
             id=id,
             label=label,
             position="otherwise",
         )
         for condition, result in reversed(self.cases):
-            root = DecisionCase(
+            root = _DecisionCase(
                 condition=condition,
                 then=result,
                 otherwise=root,
             )
-        return self.complete(cast(DecisionCase, root))
+        return self.complete(cast(_DecisionCase, root))
 
 
 @dataclass(frozen=True)
 class DecisionTreeBuilder:
-    complete: Callable[[DecisionCase], DecisionTreeTransform]
+    complete: Callable[[_DecisionCase], DecisionTreeTransform]
 
     def when(
         self,
@@ -165,7 +203,7 @@ def decision_tree(
     """Start declaring a named decision-tree transform."""
 
     # This runs upon completion of the tree definition.
-    def complete(root: DecisionCase) -> DecisionTreeTransform:
+    def complete(root: _DecisionCase) -> DecisionTreeTransform:
         return DecisionTreeTransform(
             module=_define_module(),
             name=name,
@@ -206,14 +244,14 @@ def _expr(
 
 
 def _as_node(
-    value: DecisionValue,
+    value: _DecisionValue,
     *,
     id: str | None,
     label: str | None,
     position: str,
-) -> DecisionNode:
+) -> _DecisionNode:
     if isinstance(value, pl.Expr):
-        return DecisionOutcome(_expr(value, id=id, label=label))
+        return _DecisionOutcome(_expr(value, id=id, label=label))
 
     if isinstance(value, DecisionTreeTransform):
         if id is not None or label is not None:
@@ -227,8 +265,8 @@ def _as_node(
     )
 
 
-def _to_expression(node: DecisionNode) -> pl.Expr:
-    if isinstance(node, DecisionOutcome):
+def _to_expression(node: _DecisionNode) -> pl.Expr:
+    if isinstance(node, _DecisionOutcome):
         return node.value.expr
     if isinstance(node, DecisionTreeTransform):
         return node.to_expression()
@@ -236,7 +274,7 @@ def _to_expression(node: DecisionNode) -> pl.Expr:
     expression = pl.when(node.condition.expr).then(_to_expression(node.then))
     otherwise = node.otherwise
 
-    while isinstance(otherwise, DecisionCase):
+    while isinstance(otherwise, _DecisionCase):
         expression = expression.when(otherwise.condition.expr).then(
             _to_expression(otherwise.then)
         )
@@ -257,8 +295,8 @@ def _render_expression(expression: _Expression) -> _ClientExpression:
     return rendered
 
 
-def _render_node(node: DecisionNode, *, path: str) -> _ClientDecisionNode:
-    if isinstance(node, DecisionOutcome):
+def _render_node(node: _DecisionNode, *, path: str) -> _ClientDecisionNode:
+    if isinstance(node, _DecisionOutcome):
         return {
             "kind": "outcome",
             "path": path,
