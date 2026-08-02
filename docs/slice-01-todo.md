@@ -36,9 +36,9 @@ or serialized dictionaries.
 
 ## 0. Resolve repository preflight conditions
 
-- [ ] Preserve the existing modified/untracked specification files; do not overwrite or accidentally stage them as implementation work without confirming their intended commit.
-- [ ] Rename the current `feature/decision-tree-definition` branch to a conventional name such as `feat/decision-tree-definitions` before implementation.
-- [ ] Note that no Git remote is configured, so the required remote-first branch and draft-PR workflow cannot be completed until a remote exists.
+- [x] Preserve the existing modified/untracked specification files; do not overwrite or accidentally stage them as implementation work without confirming their intended commit.
+- [x] Rename the current `feature/decision-tree-definition` branch to a conventional name such as `feat/decision-tree-definitions` before implementation.
+- [x] Note that no Git remote is configured, so the required remote-first branch and draft-PR workflow cannot be completed until a remote exists.
 - [ ] Record the existing red baseline:
   - [ ] `tests/test_decision_tree_mermaid.py` imports a nonexistent `polars_workbench.frontends`.
   - [ ] The current definition ID resolves to `polars_workbench.decision_tree:classification`.

@@ -196,6 +196,8 @@ def _expr(
     id: str | None,
     label: str | None,
 ) -> _Expression:
+    if not isinstance(expr, pl.Expr):
+        raise TypeError("A decision-tree value must be a Polars expression")
     if id == "":
         raise ValueError("A decision-tree expression id cannot be empty")
     if label == "":
