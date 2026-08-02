@@ -1,0 +1,2 @@
+- Always refer to polars dataframes as `df`.
+- Always use the project-installed `ruff` and `ty`.
