@@ -15,29 +15,18 @@ from polars_workbench.decision_tree import DecisionTreeReference
 from polars_workbench.decision_tree import DecisionTreeSourceError
 from polars_workbench.decision_tree import DecisionTreeTransform
 from polars_workbench.decision_tree import decision_tree
+from tests.fixtures.decision_tree_definition import classification
+from tests.fixtures.decision_tree_definition import priority
 
 
 def test_public_decision_tree_values_are_non_executable() -> None:
-    priority = (
-        decision_tree("priority")
-        .when(pl.col("score") >= 80, label="High score")
-        .then(pl.lit("priority"), id="priority", label="Priority")
-        .otherwise(pl.lit("standard"), label="Standard")
-    )
-    classification = (
-        decision_tree("classification")
-        .when(pl.col("country") == "FR", id="is_french", label="Is French")
-        .then(priority)
-        .otherwise(pl.lit("international"), label="International")
-    )
-
     definition = classification.definition
 
     assert definition is classification.definition
     assert isinstance(definition, DecisionTreeDefinition)
-    assert definition.id == f"{__name__}:classification"
+    assert definition.id == "tests.fixtures.decision_tree_definition:classification"
     assert definition.name == "classification"
-    assert definition.module == __name__
+    assert definition.module == "tests.fixtures.decision_tree_definition"
     assert definition.source.row > 0
     assert definition.source.column > 0
     assert isinstance(definition.root, DecisionCase)
