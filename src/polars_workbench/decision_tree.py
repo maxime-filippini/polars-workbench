@@ -63,6 +63,12 @@ class _Expression:
 
 
 @dataclass(frozen=True)
+class _CapturedCall:
+    module: str
+    span: SourceSpan
+
+
+@dataclass(frozen=True)
 class _DecisionOutcome:
     value: _Expression
 
@@ -156,7 +162,7 @@ class PendingThen:
         id: str | None = None,
         label: str | None = None,
     ) -> "TernaryExpression":
-        _, source = _capture_callsite("then")
+        source = _capture_callsite("then").span
         result = _as_node(
             value,
             id=id,
@@ -184,7 +190,7 @@ class TernaryExpression:
         id: str | None = None,
         label: str | None = None,
     ) -> PendingThen:
-        _, source = _capture_callsite("when")
+        source = _capture_callsite("when").span
         return PendingThen(
             cases=self.cases,
             condition=_expr(condition, id=id, label=label, source=source),
@@ -198,7 +204,7 @@ class TernaryExpression:
         id: str | None = None,
         label: str | None = None,
     ) -> DecisionTreeTransform:
-        _, source = _capture_callsite("otherwise")
+        source = _capture_callsite("otherwise").span
         root: _DecisionNode = _as_node(
             value,
             id=id,
@@ -226,7 +232,7 @@ class DecisionTreeBuilder:
         id: str | None = None,
         label: str | None = None,
     ) -> PendingThen:
-        _, source = _capture_callsite("when")
+        source = _capture_callsite("when").span
         return PendingThen(
             cases=(),
             condition=_expr(condition, id=id, label=label, source=source),
@@ -239,22 +245,25 @@ def decision_tree(
 ) -> DecisionTreeBuilder:
     """Start declaring a named decision-tree transform."""
 
-    module, source = _capture_callsite("decision_tree")
+    declaration = _capture_callsite("decision_tree")
 
     # This runs upon completion of the tree definition.
     def complete(root: _DecisionCase) -> DecisionTreeTransform:
         return DecisionTreeTransform(
-            module=module,
+            module=declaration.module,
             name=name,
-            source=source,
+            source=declaration.span,
             root=root,
         )
 
     return DecisionTreeBuilder(complete=complete)
 
 
-def _capture_callsite(call_name: str) -> tuple[str, SourceSpan]:
+def _capture_callsite(call_name: str) -> _CapturedCall:
+    """Capture one user-facing builder invocation from its executing frame."""
+
     frame = inspect.currentframe()
+    caller = None
     try:
         caller = (
             frame.f_back.f_back
@@ -303,6 +312,7 @@ def _capture_callsite(call_name: str) -> tuple[str, SourceSpan]:
 
         matches = _matching_calls(
             syntax_tree,
+            call_name=call_name,
             line=positions.lineno,
             column=positions.col_offset,
             end_line=positions.end_lineno,
@@ -321,21 +331,26 @@ def _capture_callsite(call_name: str) -> tuple[str, SourceSpan]:
                 f"Cannot capture source for {call_name}(): call end is unavailable"
             )
         row, column = _call_start(call, call_name=call_name)
-        return module, _source_span(
-            source_file=source_file,
-            source=source,
-            row=row,
-            column=column,
-            end_row=call.end_lineno,
-            end_column=call.end_col_offset,
+        return _CapturedCall(
+            module=module,
+            span=_source_span(
+                source_file=source_file,
+                source=source,
+                row=row,
+                column=column,
+                end_row=call.end_lineno,
+                end_column=call.end_col_offset,
+            ),
         )
     finally:
+        del caller
         del frame
 
 
 def _matching_calls(
     syntax_tree: ast.Module,
     *,
+    call_name: str,
     line: int,
     column: int,
     end_line: int,
@@ -346,6 +361,11 @@ def _matching_calls(
 
     for node in ast.walk(syntax_tree):
         if not isinstance(node, ast.Call):
+            continue
+        if isinstance(node.func, ast.Name):
+            if call_name != "decision_tree":
+                continue
+        elif not (isinstance(node.func, ast.Attribute) and node.func.attr == call_name):
             continue
         if node.end_lineno != end_line or node.end_col_offset != end_column:
             continue
@@ -358,7 +378,7 @@ def _matching_calls(
 
 def _call_start(call: ast.Call, *, call_name: str) -> tuple[int, int]:
     function = call.func
-    if isinstance(function, ast.Name):
+    if isinstance(function, ast.Name) and call_name == "decision_tree":
         return function.lineno, function.col_offset
     if (
         isinstance(function, ast.Attribute)

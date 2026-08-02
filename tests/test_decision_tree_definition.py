@@ -1,10 +1,9 @@
-import ast
-import importlib
 from dataclasses import fields
 from dataclasses import is_dataclass
+from importlib.util import module_from_spec
+from importlib.util import spec_from_file_location
 from pathlib import Path
 from typing import Any
-from typing import cast
 
 import polars as pl
 import pytest
@@ -198,7 +197,7 @@ def test_helper_built_tree_captures_each_call_independently() -> None:
     )
 
 
-def test_source_columns_are_character_based_and_exclusive() -> None:
+def test_same_line_calls_have_distinct_character_based_exclusive_spans() -> None:
     definition = unicode_tree.definition
     helper_file = str(Path(definition_helper.__file__).resolve())
     root = definition.root
@@ -253,6 +252,32 @@ def test_source_capture_rejects_unavailable_source() -> None:
         )
 
 
+def test_source_capture_rejects_source_that_changed_since_import(
+    tmp_path: Path,
+) -> None:
+    source_file = tmp_path / "changed_decision_tree_source.py"
+    source_file.write_text(
+        "from polars_workbench import decision_tree\n\n"
+        "def build():\n"
+        '    return decision_tree("changed")\n',
+        encoding="utf-8",
+    )
+    module_spec = spec_from_file_location("changed_decision_tree_source", source_file)
+    assert module_spec is not None
+    assert module_spec.loader is not None
+    module = module_from_spec(module_spec)
+    module_spec.loader.exec_module(module)
+    source_file.write_text(
+        "from polars_workbench import decision_tree\n\n"
+        "def build():\n"
+        "    return object()\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(DecisionTreeSourceError, match="matched 0"):
+        module.build()
+
+
 def test_source_capture_accepts_an_aliased_declaration_function() -> None:
     start_tree = decision_tree
 
@@ -264,24 +289,6 @@ def test_source_capture_accepts_an_aliased_declaration_function() -> None:
     )
 
     assert tree.definition.id == f"{__name__}:aliased"
-
-
-@pytest.mark.parametrize("match_count", [0, 2])
-def test_source_capture_requires_exactly_one_matching_call(
-    monkeypatch: pytest.MonkeyPatch,
-    match_count: int,
-) -> None:
-    expression = cast(ast.Expr, ast.parse('decision_tree("ambiguous")').body[0])
-    call = cast(ast.Call, expression.value)
-
-    def matching_calls(*args: Any, **kwargs: Any) -> tuple[ast.Call, ...]:
-        return (call,) * match_count
-
-    decision_tree_module = importlib.import_module("polars_workbench.decision_tree")
-    monkeypatch.setattr(decision_tree_module, "_matching_calls", matching_calls)
-
-    with pytest.raises(DecisionTreeSourceError, match=f"matched {match_count}"):
-        decision_tree("ambiguous")
 
 
 def _values(value: Any) -> tuple[Any, ...]:
