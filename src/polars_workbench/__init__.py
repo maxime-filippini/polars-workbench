@@ -1,3 +1,8 @@
+from polars_workbench.decision_tree import DecisionCase
+from polars_workbench.decision_tree import DecisionNode
+from polars_workbench.decision_tree import DecisionOutcome
+from polars_workbench.decision_tree import DecisionTreeDefinition
+from polars_workbench.decision_tree import DecisionTreeReference
 from polars_workbench.decision_tree import DecisionTreeTransform
 from polars_workbench.decision_tree import decision_tree
 from polars_workbench.operations import Operation
@@ -44,4 +49,9 @@ __all__ = [
     "source",
     "transform",
     "workflow",
+    "DecisionCase",
+    "DecisionNode",
+    "DecisionOutcome",
+    "DecisionTreeDefinition",
+    "DecisionTreeReference",
 ]
