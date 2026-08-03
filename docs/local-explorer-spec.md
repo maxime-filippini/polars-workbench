@@ -118,7 +118,15 @@ Workflow spans are derived from the validated workflow syntax tree.
 Decision-tree spans are captured during calls to `decision_tree`, `when`,
 `then`, and `otherwise`, with syntax-tree lookup used only to find the exact end
 of a captured call. Declaration-time capture must also correct the current
-decision-tree caller-module identity.
+decision-tree caller-module identity. An initial declaration span starts at the
+function name. A fluent-call span starts at the method name and excludes both
+the leading dot and receiver expression. Public columns count source characters,
+not UTF-8 bytes.
+
+Source capture is mandatory. If the caller frame or source file is unavailable,
+the source cannot be read or parsed, or the expected call cannot be matched
+exactly once, declaration raises `DecisionTreeSourceError`. It never returns a
+partial decision tree or substitutes a placeholder span.
 
 ### Workflow definition
 

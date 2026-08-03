@@ -408,6 +408,72 @@ def test_source_capture_accepts_an_aliased_declaration_function() -> None:
     assert tree.definition.id == f"{__name__}:aliased"
 
 
+def test_operation_and_definition_share_the_declaration_identity() -> None:
+    expected_id = "tests.fixtures.decision_tree_definition:classification"
+
+    assert classification.id == expected_id
+    assert classification.definition.id == expected_id
+    assert classification.definition.module == definition_fixture.__name__
+    assert classification.name == classification.definition.name == "classification"
+    assert classification.definition.module != "polars_workbench.decision_tree"
+
+    helper_expected_id = "tests.fixtures.decision_tree_definition_helper:helper_built"
+    assert helper_built.id == helper_expected_id
+    assert helper_built.definition.id == helper_expected_id
+    assert helper_built.definition.module == definition_helper.__name__
+
+
+def test_definition_identity_does_not_depend_on_source_location(
+    tmp_path: Path,
+) -> None:
+    first_source_file = tmp_path / "first_tree.py"
+    first_source_file.write_text(
+        "import polars as pl\n"
+        "from polars_workbench import decision_tree\n"
+        'tree = decision_tree("stable").when(pl.col("x")).then(pl.lit(1))'
+        ".otherwise(pl.lit(0))\n",
+        encoding="utf-8",
+    )
+    second_source_file = tmp_path / "second_tree.py"
+    second_source_file.write_text(
+        "import polars as pl\n"
+        "from polars_workbench import decision_tree\n\n\n"
+        'tree = decision_tree("stable").when(pl.col("x")).then(pl.lit(1))'
+        ".otherwise(pl.lit(0))\n",
+        encoding="utf-8",
+    )
+
+    first_spec = spec_from_file_location("stable_identity_fixture", first_source_file)
+    second_spec = spec_from_file_location("stable_identity_fixture", second_source_file)
+    assert first_spec is not None
+    assert first_spec.loader is not None
+    assert second_spec is not None
+    assert second_spec.loader is not None
+    first_module = module_from_spec(first_spec)
+    second_module = module_from_spec(second_spec)
+    first_spec.loader.exec_module(first_module)
+    second_spec.loader.exec_module(second_module)
+
+    first_tree = first_module.tree
+    second_tree = second_module.tree
+    assert isinstance(first_tree, DecisionTreeTransform)
+    assert isinstance(second_tree, DecisionTreeTransform)
+    assert first_tree.definition.source.file != second_tree.definition.source.file
+    assert first_tree.definition.source.row != second_tree.definition.source.row
+    assert first_tree.id == second_tree.id == "stable_identity_fixture:stable"
+    assert first_tree.definition.id == second_tree.definition.id == first_tree.id
+
+
+def test_declared_name_must_be_a_valid_python_identifier() -> None:
+    with pytest.raises(ValueError, match="valid Python identifier"):
+        (
+            decision_tree("not-valid")
+            .when(pl.col("matches"))
+            .then(pl.lit("yes"))
+            .otherwise(pl.lit("no"))
+        )
+
+
 def _values(value: Any) -> tuple[Any, ...]:
     if not is_dataclass(value) or isinstance(value, type):
         return (value,)

@@ -71,6 +71,11 @@ be passed directly to another tree's `then` or `otherwise` to nest it. When
 nested, its conditional expression supplies the outer outcome. The same tree
 can be applied elsewhere using a different output column.
 
+Decision trees must be declared in readable Python source. If the declaration
+source is unavailable or a builder call cannot be identified exactly once,
+construction raises `DecisionTreeSourceError` rather than exposing an incomplete
+definition or a placeholder source span.
+
 `classify_customer.to_client()` returns the nested cases, outcomes, and stable
 tree paths as JSON-compatible data, with the Polars expressions omitted.
 
