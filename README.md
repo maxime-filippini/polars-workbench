@@ -39,18 +39,22 @@ from polars_workbench import decision_tree
 
 priority_customer = (
     decision_tree("priority_customer")
-    .when(pl.col("score") >= 80)
-    .then(pl.lit("priority"))
-    .otherwise(pl.lit("standard"))
+    .when(pl.col("score") >= 80, id="high_score", label="High score")
+    .then(pl.lit("priority"), id="priority", label="Priority")
+    .otherwise(pl.lit("standard"), id="standard", label="Standard")
 )
 
 classify_customer = (
     decision_tree("classify_customer")
-    .when(pl.col("age") < 18)
-    .then(pl.lit("minor"))
-    .when(pl.col("country") == "FR")
+    .when(pl.col("age") < 18, id="is_minor", label="Is minor")
+    .then(pl.lit("minor"), id="minor", label="Minor")
+    .when(pl.col("country") == "FR", id="is_french", label="Is French")
     .then(priority_customer)
-    .otherwise(pl.lit("international"))
+    .otherwise(
+        pl.lit("international"),
+        id="international",
+        label="International",
+    )
 )
 ```
 
@@ -76,20 +80,33 @@ source is unavailable or a builder call cannot be identified exactly once,
 construction raises `DecisionTreeSourceError` rather than exposing an incomplete
 definition or a placeholder source span.
 
-`classify_customer.to_client()` returns the nested cases, outcomes, and stable
-tree paths as JSON-compatible data, with the Polars expressions omitted.
-
-### Mermaid frontend
-
-The Mermaid frontend turns a completed decision tree into diagram source:
+Consumers inspect the complete, non-executable tree through its immutable
+definition:
 
 ```python
-from polars_workbench.frontends import to_mermaid
+from polars_workbench import DecisionCase
+from polars_workbench import DecisionOutcome
+from polars_workbench import DecisionTreeReference
 
-diagram = to_mermaid(classify_customer)
+definition = classify_customer.definition
+minor_case = definition.root
+assert isinstance(minor_case, DecisionCase)
+assert minor_case.id == "is_minor"
+assert minor_case.label == "Is minor"
+assert isinstance(minor_case.then, DecisionOutcome)
+
+french_case = minor_case.otherwise
+assert isinstance(french_case, DecisionCase)
+assert isinstance(french_case.then, DecisionTreeReference)
+assert french_case.then.definition_id == priority_customer.definition.id
+
+source = french_case.source
+assert source.file.endswith(".py")
+assert source.text.startswith("when(")
 ```
 
-Conditions are rendered as diamonds, outcomes as terminal nodes, and nested
-decision trees as named sub-tree nodes. Labels are escaped for Mermaid; when an
-expression has no label, its ID or a generic `Condition`/`Outcome` label is
-used.
+`DecisionCase` and `DecisionOutcome` expose optional author IDs and labels,
+while `DecisionTreeReference` links to a nested definition by ID without
+duplicating it. Every node has an opaque structural ID and an exact `SourceSpan`
+with its file, coordinates, and source text. These values are frozen and contain
+no executable Polars expressions.

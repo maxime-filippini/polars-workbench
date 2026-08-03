@@ -4,7 +4,6 @@ import tokenize
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 from typing import cast
 
 import polars as pl
@@ -86,8 +85,6 @@ class _DecisionTreeReference:
     source: SourceSpan
 
 
-type _ClientExpression = dict[str, str | bool]
-type _ClientDecisionNode = dict[str, Any]
 type _DecisionNode = _DecisionCase | _DecisionOutcome | _DecisionTreeReference
 type _DecisionValue = pl.Expr | DecisionTreeTransform
 
@@ -136,16 +133,6 @@ class DecisionTreeTransform(Transform):
 
     def to_expression(self) -> pl.Expr:
         return _to_expression(self._root)
-
-    def to_client(self) -> dict[str, Any]:
-        """Return the complete tree without exposing executable expressions."""
-
-        return {
-            "kind": "decision_tree",
-            "operation_id": self.id,
-            "name": self.name,
-            "root": _render_node(self._root, path="root"),
-        }
 
 
 @dataclass(frozen=True)
@@ -533,43 +520,3 @@ def _build_definition(
         source=source,
         root=cast(DecisionCase, convert(root)),
     )
-
-
-# TODO: Maybe move somewhere else?
-
-
-def _render_expression(expression: _Expression) -> _ClientExpression:
-    rendered: _ClientExpression = {"opaque": True}
-    if expression.id is not None:
-        rendered["id"] = expression.id
-    if expression.label is not None:
-        rendered["label"] = expression.label
-    return rendered
-
-
-def _render_node(node: _DecisionNode, *, path: str) -> _ClientDecisionNode:
-    if isinstance(node, _DecisionOutcome):
-        return {
-            "kind": "outcome",
-            "path": path,
-            "value": _render_expression(node.value),
-        }
-    if isinstance(node, _DecisionTreeReference):
-        return {
-            "kind": "decision_tree",
-            "path": path,
-            "operation_id": node.tree.id,
-            "name": node.tree.name,
-            "root": _render_node(node.tree._root, path=f"{path}.root"),
-        }
-
-    return {
-        "kind": "case",
-        "path": path,
-        "condition": _render_expression(node.condition),
-        "then": _render_node(node.then, path=f"{path}.then"),
-        "otherwise": _render_node(
-            node.otherwise,
-            path=f"{path}.otherwise",
-        ),
-    }
