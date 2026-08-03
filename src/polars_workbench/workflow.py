@@ -33,8 +33,15 @@ type WorkflowScalar = None | bool | int | float | str
 
 
 @dataclass(frozen=True)
+class WorkflowValueProducer:
+    node_id: str
+    name: str
+
+
+@dataclass(frozen=True)
 class WorkflowValueReference:
     name: str
+    producer: WorkflowValueProducer
     source: SourceSpan
 
     @property
@@ -130,12 +137,112 @@ class OperationNode:
     args: tuple[WorkflowExpression, ...]
     kwargs: tuple[WorkflowKeywordArgument, ...]
     inputs: tuple[WorkflowValueReference, ...]
+    output: WorkflowValueProducer | None
     source: SourceSpan
 
 
 @dataclass(frozen=True)
+class AliasNode:
+    node_id: str
+    assignment_target: str
+    input: WorkflowValueReference
+    output: WorkflowValueProducer
+    source: SourceSpan
+
+
+@dataclass(frozen=True)
+class NotExpression:
+    operand: WorkflowCondition
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+@dataclass(frozen=True)
+class BooleanExpression:
+    operator: Literal["and", "or"]
+    values: tuple[WorkflowCondition, ...]
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+type ComparisonOperator = Literal[
+    "==", "!=", "<", "<=", ">", ">=", "in", "not in", "is", "is not"
+]
+
+
+@dataclass(frozen=True)
+class ComparisonExpression:
+    left: WorkflowConditionOperand
+    operators: tuple[ComparisonOperator, ...]
+    comparators: tuple[WorkflowConditionOperand, ...]
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+type WorkflowConditionOperand = (
+    ContextFieldReference
+    | ScalarExpression
+    | ListExpression
+    | TupleExpression
+    | DictionaryExpression
+    | UnaryNumericExpression
+)
+type WorkflowCondition = (
+    ContextFieldReference
+    | ScalarExpression
+    | NotExpression
+    | BooleanExpression
+    | ComparisonExpression
+)
+
+
+@dataclass(frozen=True)
 class WorkflowBlock:
-    nodes: tuple[OperationNode, ...]
+    nodes: tuple[WorkflowNode, ...]
+
+
+@dataclass(frozen=True)
+class ConditionalBranch:
+    branch_id: str
+    kind: Literal["then", "otherwise"]
+    block: WorkflowBlock
+    source: SourceSpan
+    implicit: bool
+
+
+@dataclass(frozen=True)
+class ConditionalOutputProducer:
+    branch_id: str
+    producer: WorkflowValueProducer
+
+
+@dataclass(frozen=True)
+class ConditionalOutput:
+    name: str
+    output: WorkflowValueProducer
+    producers: tuple[ConditionalOutputProducer, ...]
+    source: SourceSpan
+
+
+@dataclass(frozen=True)
+class ConditionalNode:
+    node_id: str
+    condition: WorkflowCondition
+    branches: tuple[ConditionalBranch, ConditionalBranch]
+    outputs: tuple[ConditionalOutput, ...]
+    source: SourceSpan
+
+
+type WorkflowNode = OperationNode | AliasNode | ConditionalNode
 
 
 @dataclass(frozen=True)
@@ -270,10 +377,13 @@ class WorkflowParser:
         )
 
     def source_span(self, node: ast.AST) -> SourceSpan:
-        row = cast(int | None, getattr(node, "lineno", None))
-        column = cast(int | None, getattr(node, "col_offset", None))
-        end_row = cast(int | None, getattr(node, "end_lineno", None))
-        end_column = cast(int | None, getattr(node, "end_col_offset", None))
+        return self.source_span_between(node, node)
+
+    def source_span_between(self, start: ast.AST, end: ast.AST) -> SourceSpan:
+        row = cast(int | None, getattr(start, "lineno", None))
+        column = cast(int | None, getattr(start, "col_offset", None))
+        end_row = cast(int | None, getattr(end, "end_lineno", None))
+        end_column = cast(int | None, getattr(end, "end_col_offset", None))
         if row is None or column is None or end_row is None or end_column is None:
             raise AssertionError("Validated workflow syntax has no complete span")
 
@@ -349,24 +459,7 @@ class _WorkflowDefinitionBuilder:
         statements = self._parser.function.body
         if statements and _is_docstring(statements[0]):
             statements = statements[1:]
-
-        nodes: list[OperationNode] = []
-        for statement in statements:
-            if isinstance(statement, ast.Assign) and isinstance(
-                statement.value, ast.Call
-            ):
-                target = cast(ast.Name, statement.targets[0]).id
-                nodes.append(self._operation(statement.value, target))
-                continue
-            if isinstance(statement, ast.Expr) and isinstance(
-                statement.value, ast.Call
-            ):
-                nodes.append(self._operation(statement.value, None))
-                continue
-            raise NotImplementedError(
-                "Workflow definitions containing aliases or conditionals are "
-                "deferred to Slice 3"
-            )
+        root, _ = self._block(statements, {})
 
         module = self._func.__module__
         return WorkflowDefinition(
@@ -375,22 +468,65 @@ class _WorkflowDefinitionBuilder:
             module=module,
             docstring=inspect.getdoc(self._func),
             source=self._parser.source_span(self._parser.function),
-            root=WorkflowBlock(nodes=tuple(nodes)),
+            root=root,
         )
 
-    def _operation(self, call: ast.Call, target: str | None) -> OperationNode:
+    def _block(
+        self,
+        statements: list[ast.stmt],
+        values: dict[str, WorkflowValueProducer],
+    ) -> tuple[WorkflowBlock, dict[str, WorkflowValueProducer]]:
+        current = dict(values)
+        nodes: list[WorkflowNode] = []
+        for statement in statements:
+            if isinstance(statement, ast.Assign):
+                target = cast(ast.Name, statement.targets[0]).id
+                if isinstance(statement.value, ast.Call):
+                    operation = self._operation(statement.value, target, current)
+                    nodes.append(operation)
+                    current[target] = cast(WorkflowValueProducer, operation.output)
+                else:
+                    alias = self._alias(
+                        statement,
+                        target,
+                        cast(ast.Name, statement.value),
+                        current,
+                    )
+                    nodes.append(alias)
+                    current[target] = alias.output
+                continue
+            if isinstance(statement, ast.Expr) and isinstance(
+                statement.value, ast.Call
+            ):
+                nodes.append(self._operation(statement.value, None, current))
+                continue
+            if isinstance(statement, ast.If):
+                conditional, current = self._conditional(statement, current)
+                nodes.append(conditional)
+                continue
+            raise AssertionError(
+                f"Validated workflow statement was not handled: {ast.dump(statement)}"
+            )
+        return WorkflowBlock(nodes=tuple(nodes)), current
+
+    def _operation(
+        self,
+        call: ast.Call,
+        target: str | None,
+        values: dict[str, WorkflowValueProducer],
+    ) -> OperationNode:
         operation = self._parser.resolve_operation(call.func)
-        args = tuple(self._expression(argument) for argument in call.args)
+        args = tuple(self._expression(argument, values) for argument in call.args)
         kwargs = tuple(
             WorkflowKeywordArgument(
                 name=cast(str, keyword.arg),
-                value=self._expression(keyword.value),
+                value=self._expression(keyword.value, values),
             )
             for keyword in call.keywords
         )
-        self._next_node_id += 1
+        node_id = self._next_id()
         return OperationNode(
-            node_id=f"node-{self._next_node_id}",
+            node_id=node_id,
             assignment_target=target,
             operation_id=operation.id,
             operation_name=operation.name,
@@ -398,42 +534,145 @@ class _WorkflowDefinitionBuilder:
             args=args,
             kwargs=kwargs,
             inputs=_definition_inputs((*args, *(item.value for item in kwargs))),
+            output=(
+                WorkflowValueProducer(node_id=node_id, name=target)
+                if target is not None
+                else None
+            ),
             source=self._parser.source_span(call),
         )
 
-    def _expression(self, node: ast.expr) -> WorkflowExpression:
+    def _alias(
+        self,
+        statement: ast.Assign,
+        target: str,
+        value: ast.Name,
+        values: dict[str, WorkflowValueProducer],
+    ) -> AliasNode:
+        node_id = self._next_id()
+        input_reference = self._expression(value, values)
+        if not isinstance(input_reference, WorkflowValueReference):
+            raise AssertionError("Validated alias input was not a workflow value")
+        return AliasNode(
+            node_id=node_id,
+            assignment_target=target,
+            input=input_reference,
+            output=WorkflowValueProducer(node_id=node_id, name=target),
+            source=self._parser.source_span(statement),
+        )
+
+    def _conditional(
+        self,
+        statement: ast.If,
+        values: dict[str, WorkflowValueProducer],
+    ) -> tuple[ConditionalNode, dict[str, WorkflowValueProducer]]:
+        node_id = self._next_id()
+        source = self._parser.source_span(statement)
+        then_block, then_values = self._block(statement.body, values)
+        otherwise_block, otherwise_values = self._block(statement.orelse, values)
+        then_branch = ConditionalBranch(
+            branch_id=f"{node_id}:then",
+            kind="then",
+            block=then_block,
+            source=self._branch_source(statement.body, statement),
+            implicit=False,
+        )
+        otherwise_branch = ConditionalBranch(
+            branch_id=f"{node_id}:otherwise",
+            kind="otherwise",
+            block=otherwise_block,
+            source=self._branch_source(statement.orelse, statement),
+            implicit=not statement.orelse,
+        )
+
+        outputs: list[ConditionalOutput] = []
+        merged: dict[str, WorkflowValueProducer] = {}
+        for name, then_producer in then_values.items():
+            otherwise_producer = otherwise_values.get(name)
+            if otherwise_producer is None:
+                continue
+            if then_producer == otherwise_producer:
+                merged[name] = then_producer
+                continue
+            output = WorkflowValueProducer(node_id=node_id, name=name)
+            outputs.append(
+                ConditionalOutput(
+                    name=name,
+                    output=output,
+                    producers=(
+                        ConditionalOutputProducer(
+                            branch_id=then_branch.branch_id,
+                            producer=then_producer,
+                        ),
+                        ConditionalOutputProducer(
+                            branch_id=otherwise_branch.branch_id,
+                            producer=otherwise_producer,
+                        ),
+                    ),
+                    source=source,
+                )
+            )
+            merged[name] = output
+
+        return (
+            ConditionalNode(
+                node_id=node_id,
+                condition=self._condition(statement.test),
+                branches=(then_branch, otherwise_branch),
+                outputs=tuple(outputs),
+                source=source,
+            ),
+            merged,
+        )
+
+    def _branch_source(
+        self, statements: list[ast.stmt], fallback: ast.If
+    ) -> SourceSpan:
+        if not statements:
+            return self._parser.source_span(fallback)
+        return self._parser.source_span_between(statements[0], statements[-1])
+
+    def _expression(
+        self,
+        node: ast.expr,
+        values: dict[str, WorkflowValueProducer],
+    ) -> WorkflowExpression:
         source = self._parser.source_span(node)
         if isinstance(node, ast.Constant):
             return ScalarExpression(
                 value=cast(WorkflowScalar, node.value), source=source
             )
         if isinstance(node, ast.Name):
-            return WorkflowValueReference(name=node.id, source=source)
+            return WorkflowValueReference(
+                name=node.id,
+                producer=values[node.id],
+                source=source,
+            )
         if isinstance(node, ast.Attribute):
             return ContextFieldReference(field=node.attr, source=source)
         if isinstance(node, ast.List):
             return ListExpression(
-                items=tuple(self._expression(item) for item in node.elts),
+                items=tuple(self._expression(item, values) for item in node.elts),
                 source=source,
             )
         if isinstance(node, ast.Tuple):
             return TupleExpression(
-                items=tuple(self._expression(item) for item in node.elts),
+                items=tuple(self._expression(item, values) for item in node.elts),
                 source=source,
             )
         if isinstance(node, ast.Dict):
             return DictionaryExpression(
                 items=tuple(
                     (
-                        self._expression(cast(ast.expr, key)),
-                        self._expression(value),
+                        self._expression(cast(ast.expr, key), values),
+                        self._expression(value, values),
                     )
                     for key, value in zip(node.keys, node.values, strict=True)
                 ),
                 source=source,
             )
         if isinstance(node, ast.UnaryOp):
-            operand = self._expression(node.operand)
+            operand = self._expression(node.operand, values)
             if not isinstance(operand, ScalarExpression) or not isinstance(
                 operand.value, (int, float)
             ):
@@ -450,6 +689,43 @@ class _WorkflowDefinitionBuilder:
             f"Validated workflow expression was not handled: {ast.dump(node)}"
         )
 
+    def _condition(self, node: ast.expr) -> WorkflowCondition:
+        source = self._parser.source_span(node)
+        if isinstance(node, ast.Constant):
+            return ScalarExpression(value=cast(bool, node.value), source=source)
+        if isinstance(node, ast.Attribute):
+            return ContextFieldReference(field=node.attr, source=source)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return NotExpression(operand=self._condition(node.operand), source=source)
+        if isinstance(node, ast.BoolOp):
+            return BooleanExpression(
+                operator="and" if isinstance(node.op, ast.And) else "or",
+                values=tuple(self._condition(value) for value in node.values),
+                source=source,
+            )
+        if isinstance(node, ast.Compare):
+            return ComparisonExpression(
+                left=self._condition_operand(node.left),
+                operators=tuple(_comparison_operator(item) for item in node.ops),
+                comparators=tuple(
+                    self._condition_operand(item) for item in node.comparators
+                ),
+                source=source,
+            )
+        raise AssertionError(
+            f"Validated workflow condition was not handled: {ast.dump(node)}"
+        )
+
+    def _condition_operand(self, node: ast.expr) -> WorkflowConditionOperand:
+        expression = self._expression(node, {})
+        if isinstance(expression, WorkflowValueReference):
+            raise AssertionError("Validated condition referenced a workflow value")
+        return expression
+
+    def _next_id(self) -> str:
+        self._next_node_id += 1
+        return f"node-{self._next_node_id}"
+
 
 def _is_docstring(statement: ast.stmt) -> bool:
     return (
@@ -459,15 +735,20 @@ def _is_docstring(statement: ast.stmt) -> bool:
     )
 
 
-def _supports_straight_definition(function: ast.FunctionDef) -> bool:
-    statements = function.body
-    if statements and _is_docstring(statements[0]):
-        statements = statements[1:]
-    return all(
-        (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call))
-        or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call))
-        for statement in statements
-    )
+def _comparison_operator(node: ast.cmpop) -> ComparisonOperator:
+    operators: dict[type[ast.cmpop], ComparisonOperator] = {
+        ast.Eq: "==",
+        ast.NotEq: "!=",
+        ast.Lt: "<",
+        ast.LtE: "<=",
+        ast.Gt: ">",
+        ast.GtE: ">=",
+        ast.In: "in",
+        ast.NotIn: "not in",
+        ast.Is: "is",
+        ast.IsNot: "is not",
+    }
+    return operators[type(node)]
 
 
 def _definition_inputs(
@@ -721,19 +1002,10 @@ class Workflow[T: BaseContext]:
         self._context_type = cast(type[T], context_type)
         self._parser = WorkflowParser(func, parameter.name, context_type)
         self._parser.validate()
-        self._definition = (
-            _WorkflowDefinitionBuilder(self._parser, func).build()
-            if _supports_straight_definition(self._parser.function)
-            else None
-        )
+        self._definition = _WorkflowDefinitionBuilder(self._parser, func).build()
 
     @property
     def definition(self) -> WorkflowDefinition:
-        if self._definition is None:
-            raise NotImplementedError(
-                "Workflow definitions containing aliases or conditionals are "
-                "deferred to Slice 3"
-            )
         return self._definition
 
     def validate_inputs(self, inputs: T | Mapping[str, Any], /) -> T:
