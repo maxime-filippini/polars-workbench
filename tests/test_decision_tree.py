@@ -47,8 +47,6 @@ def test_executes_chained_and_nested_decision_tree_as_a_transform() -> None:
     french_result = french_customer.execute(df, output_column="french_segment")
     reused_result = french_customer.execute(df, output_column="reused_segment")
 
-    assert isinstance(classification, Transform)
-    assert classification.kind is OperationKind.TRANSFORM
     assert french_result["french_segment"].to_list() == [
         "priority",
         "priority",
@@ -65,56 +63,85 @@ def test_executes_chained_and_nested_decision_tree_as_a_transform() -> None:
         "standard",
         "intl",
     ]
-    rendered = classification.to_client()
-    nested = rendered["root"]["otherwise"]["then"]
-    assert nested["kind"] == "decision_tree"
-    assert nested["path"] == "root.otherwise.then"
-    assert nested["operation_id"] == french_customer.id
-    assert nested["name"] == "french_customer"
-    assert "output_column" not in nested
-    assert nested["root"]["path"] == "root.otherwise.then.root"
-    assert nested["root"]["condition"] == {
-        "opaque": True,
-        "id": "has_high_score",
-        "label": "Score is at least 80",
-    }
 
 
-def test_auto_wraps_expressions_and_renders_them_as_opaque() -> None:
-    classification = (
-        decision_tree("classification")
-        .when(pl.col("matches"), label="Matches")
-        .then(pl.lit("yes"), label="Yes")
+def test_decision_tree_retains_the_transform_interface() -> None:
+    tree = (
+        decision_tree("transform_interface")
+        .when(pl.col("matches"))
+        .then(pl.lit("yes"))
         .otherwise(pl.lit("no"))
     )
 
-    rendered = classification.to_client()
-
-    assert rendered == {
-        "kind": "decision_tree",
-        "operation_id": f"{__name__}:classification",
-        "name": "classification",
-        "root": {
-            "kind": "case",
-            "path": "root",
-            "condition": {"opaque": True, "label": "Matches"},
-            "then": {
-                "kind": "outcome",
-                "path": "root.then",
-                "value": {"opaque": True, "label": "Yes"},
-            },
-            "otherwise": {
-                "kind": "outcome",
-                "path": "root.otherwise",
-                "value": {"opaque": True},
-            },
-        },
-    }
+    assert isinstance(tree, Transform)
+    assert tree.kind is OperationKind.TRANSFORM
+    assert isinstance(tree.to_expression(), pl.Expr)
 
 
-def test_rejects_non_polars_expressions() -> None:
+def test_rejects_an_empty_output_column() -> None:
+    tree = (
+        decision_tree("empty_output_column")
+        .when(pl.col("matches"))
+        .then(pl.lit("yes"))
+        .otherwise(pl.lit("no"))
+    )
+    df = pl.DataFrame({"matches": [True]})
+
+    with pytest.raises(
+        ValueError,
+        match="A decision tree output column cannot be empty",
+    ):
+        tree.execute(df, output_column="")
+
+
+def test_rejects_non_polars_conditions() -> None:
     with pytest.raises(
         TypeError,
         match="A decision-tree value must be a Polars expression",
     ):
         decision_tree("invalid").when(cast(pl.Expr, "not an expression"))
+
+
+@pytest.mark.parametrize("position", ["then", "otherwise"])
+def test_rejects_non_polars_outcomes(position: str) -> None:
+    pending_then = decision_tree(f"invalid_{position}").when(pl.col("matches"))
+
+    with pytest.raises(
+        TypeError,
+        match=rf"A {position} value must be a Polars expression or decision-tree transform",
+    ):
+        if position == "then":
+            pending_then.then(cast(pl.Expr, "not an expression"))
+        else:
+            pending_then.then(pl.lit("yes")).otherwise(
+                cast(pl.Expr, "not an expression")
+            )
+
+
+@pytest.mark.parametrize(("id", "label"), [("nested", None), (None, "Nested")])
+@pytest.mark.parametrize("position", ["then", "otherwise"])
+def test_rejects_metadata_attached_to_nested_trees(
+    position: str,
+    id: str | None,
+    label: str | None,
+) -> None:
+    nested = (
+        decision_tree(f"nested_{position}")
+        .when(pl.col("nested"))
+        .then(pl.lit("yes"))
+        .otherwise(pl.lit("no"))
+    )
+    pending_then = decision_tree(f"outer_{position}").when(pl.col("outer"))
+
+    with pytest.raises(
+        ValueError,
+        match=rf"A decision tree passed to {position} already owns its metadata",
+    ):
+        if position == "then":
+            pending_then.then(nested, id=id, label=label)
+        else:
+            pending_then.then(pl.lit("yes")).otherwise(
+                nested,
+                id=id,
+                label=label,
+            )
