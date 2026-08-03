@@ -3,7 +3,6 @@ from collections.abc import Callable
 from enum import StrEnum
 from typing import Any
 from typing import TypeIs
-from typing import cast
 
 from polars_workbench.typing_ import NamedCallable
 
@@ -32,23 +31,33 @@ class PhantomSink:
 class Operation:
     kind: OperationKind
 
-    def __init__(self, func: NamedCallable) -> None:
-        self._func = func
+    def __init__(
+        self,
+        *,
+        module: str,
+        name: str,
+        executor: OperationCallable,
+        qualified_name: str | None = None,
+    ) -> None:
+        self._module = module
+        self._name = name
+        self._qualified_name = qualified_name or name
+        self._executor = executor
 
     @property
     def id(self) -> str:
-        return f"{self._func.__module__}:{self._func.__qualname__}"
+        return f"{self._module}:{self._qualified_name}"
 
     @property
     def name(self) -> str:
-        return self._func.__name__
+        return self._name
 
     @property
     def signature(self) -> inspect.Signature:
-        return inspect.signature(self._func)
+        return inspect.signature(self._executor)
 
     def execute(self, *args: Any, **kwargs: Any) -> Any:
-        return self._func(*args, **kwargs)
+        return self._executor(*args, **kwargs)
 
     def _cannot_execute_definition(self) -> WorkflowAuthoringError:
         return WorkflowAuthoringError(
@@ -81,16 +90,31 @@ class Sink(Operation):
 # Decorators
 
 
-def source(func: OperationCallable) -> Source:
-    return Source(cast(NamedCallable, func))
+def source(func: NamedCallable) -> Source:
+    return Source(
+        module=func.__module__,
+        name=func.__name__,
+        qualified_name=func.__qualname__,
+        executor=func,
+    )
 
 
-def transform(func: OperationCallable) -> Transform:
-    return Transform(cast(NamedCallable, func))
+def transform(func: NamedCallable) -> Transform:
+    return Transform(
+        module=func.__module__,
+        name=func.__name__,
+        qualified_name=func.__qualname__,
+        executor=func,
+    )
 
 
-def sink(func: OperationCallable) -> Sink:
-    return Sink(cast(NamedCallable, func))
+def sink(func: NamedCallable) -> Sink:
+    return Sink(
+        module=func.__module__,
+        name=func.__name__,
+        qualified_name=func.__qualname__,
+        executor=func,
+    )
 
 
 # Utility function

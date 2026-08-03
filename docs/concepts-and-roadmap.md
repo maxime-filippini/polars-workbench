@@ -53,8 +53,11 @@ dataflow and context-controlled selection.
 
 ### Operation
 
-An operation wraps a Python callable and retains its name, stable identity,
-kind, callable signature, and executable implementation.
+An operation owns an explicit module-qualified identity, name, kind, callable
+signature, and executable implementation. Its identity does not depend on the
+executor exposing Python function metadata. The operation decorators adapt
+Python functions by extracting their module, name, and qualified name and
+passing those values into the operation constructor.
 
 There are three operation kinds:
 

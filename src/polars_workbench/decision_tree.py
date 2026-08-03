@@ -108,7 +108,6 @@ class DecisionTreeTransform(Transform):
         if not name.isidentifier():
             raise ValueError("A decision tree name must be a valid Python identifier")
 
-        # The transform itself has to be a callable, so we patch it here.
         def apply_decision_tree(
             df: pl.DataFrame,
             *,
@@ -118,11 +117,11 @@ class DecisionTreeTransform(Transform):
                 raise ValueError("A decision tree output column cannot be empty")
             return df.with_columns(self.to_expression().alias(output_column))
 
-        apply_decision_tree.__module__ = module
-        apply_decision_tree.__name__ = name
-        apply_decision_tree.__qualname__ = name
-
-        super().__init__(apply_decision_tree)
+        super().__init__(
+            module=module,
+            name=name,
+            executor=apply_decision_tree,
+        )
         self._definition = _build_definition(
             definition_id=self.id,
             module=module,
