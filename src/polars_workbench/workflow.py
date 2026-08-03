@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import ast
 import inspect
 import operator
@@ -5,9 +7,11 @@ import textwrap
 from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from types import FunctionType
 from types import MappingProxyType
 from typing import Any
+from typing import Literal
 from typing import Never
 from typing import cast
 from typing import get_type_hints
@@ -20,9 +24,128 @@ from polars_workbench.ast_.analysis import WorkflowAstValidator
 from polars_workbench.ast_.failures import OperationMissingWorkflowValueError
 from polars_workbench.ast_.failures import SourceConsumesWorkflowValueError
 from polars_workbench.ast_.failures import WorkflowAstError
+from polars_workbench.definitions import SourceSpan
 from polars_workbench.operations import Operation
 from polars_workbench.operations import OperationKind
 from polars_workbench.operations import is_operation
+
+type WorkflowScalar = None | bool | int | float | str
+
+
+@dataclass(frozen=True)
+class WorkflowValueReference:
+    name: str
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+@dataclass(frozen=True)
+class ContextFieldReference:
+    field: str
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+@dataclass(frozen=True)
+class ScalarExpression:
+    value: WorkflowScalar
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+@dataclass(frozen=True)
+class ListExpression:
+    items: tuple[WorkflowExpression, ...]
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+@dataclass(frozen=True)
+class TupleExpression:
+    items: tuple[WorkflowExpression, ...]
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+@dataclass(frozen=True)
+class DictionaryExpression:
+    items: tuple[tuple[WorkflowExpression, WorkflowExpression], ...]
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+@dataclass(frozen=True)
+class UnaryNumericExpression:
+    operator: Literal["+", "-"]
+    operand: ScalarExpression
+    source: SourceSpan
+
+    @property
+    def text(self) -> str:
+        return self.source.text
+
+
+type WorkflowExpression = (
+    WorkflowValueReference
+    | ContextFieldReference
+    | ScalarExpression
+    | ListExpression
+    | TupleExpression
+    | DictionaryExpression
+    | UnaryNumericExpression
+)
+
+
+@dataclass(frozen=True)
+class WorkflowKeywordArgument:
+    name: str
+    value: WorkflowExpression
+
+
+@dataclass(frozen=True)
+class OperationNode:
+    node_id: str
+    assignment_target: str | None
+    operation_id: str
+    operation_name: str
+    kind: OperationKind
+    args: tuple[WorkflowExpression, ...]
+    kwargs: tuple[WorkflowKeywordArgument, ...]
+    inputs: tuple[WorkflowValueReference, ...]
+    source: SourceSpan
+
+
+@dataclass(frozen=True)
+class WorkflowBlock:
+    nodes: tuple[OperationNode, ...]
+
+
+@dataclass(frozen=True)
+class WorkflowDefinition:
+    id: str
+    name: str
+    module: str
+    docstring: str | None
+    source: SourceSpan
+    root: WorkflowBlock
 
 
 class BaseContext(BaseModel):
@@ -103,9 +226,12 @@ class WorkflowParser:
         context_type: type[BaseContext],
     ) -> None:
         source_lines, first_line = inspect.getsourcelines(func)
+        dedented_source = textwrap.dedent("".join(source_lines))
 
         self._file = inspect.getsourcefile(func) or inspect.getfile(func)
         self._first_line = first_line
+        self._source_lines = tuple(source_lines)
+        self._dedented_lines = tuple(dedented_source.splitlines(keepends=True))
         self._context_name = context_name
         self._context_type = context_type
         self._namespace = {
@@ -113,7 +239,7 @@ class WorkflowParser:
             **inspect.getclosurevars(func).nonlocals,
         }
 
-        module = ast.parse(textwrap.dedent("".join(source_lines)))
+        module = ast.parse(dedented_source)
         definitions = [
             node
             for node in module.body
@@ -143,6 +269,47 @@ class WorkflowParser:
             column=getattr(node, "col_offset", 0) + 1,
         )
 
+    def source_span(self, node: ast.AST) -> SourceSpan:
+        row = cast(int | None, getattr(node, "lineno", None))
+        column = cast(int | None, getattr(node, "col_offset", None))
+        end_row = cast(int | None, getattr(node, "end_lineno", None))
+        end_column = cast(int | None, getattr(node, "end_col_offset", None))
+        if row is None or column is None or end_row is None or end_column is None:
+            raise AssertionError("Validated workflow syntax has no complete span")
+
+        column = self._original_byte_column(row, column)
+        end_column = self._original_byte_column(end_row, end_column)
+        start_offset = _character_offset(self._source_lines[row - 1], column)
+        end_offset = _character_offset(self._source_lines[end_row - 1], end_column)
+
+        if row == end_row:
+            text = self._source_lines[row - 1][start_offset:end_offset]
+        else:
+            text = "".join(
+                (
+                    self._source_lines[row - 1][start_offset:],
+                    *self._source_lines[row : end_row - 1],
+                    self._source_lines[end_row - 1][:end_offset],
+                )
+            )
+
+        return SourceSpan(
+            file=str(Path(self._file).resolve()),
+            row=self._first_line + row - 1,
+            column=start_offset + 1,
+            end_row=self._first_line + end_row - 1,
+            end_column=end_offset + 1,
+            text=text,
+        )
+
+    def _original_byte_column(self, row: int, column: int) -> int:
+        original = self._source_lines[row - 1]
+        dedented = self._dedented_lines[row - 1]
+        if original.endswith(dedented):
+            prefix = original[: len(original) - len(dedented)]
+            return len(prefix.encode("utf-8")) + column
+        return column
+
     def fail(self, node: ast.AST, message: str, code: str = "PWB000") -> Never:
         raise WorkflowSyntaxError(message, self.location(node), code)
 
@@ -170,6 +337,166 @@ class WorkflowParser:
                 f"{node.id!r} is not a registered source, transform, or sink",
             )
         return value
+
+
+class _WorkflowDefinitionBuilder:
+    def __init__(self, parser: WorkflowParser, func: FunctionType) -> None:
+        self._parser = parser
+        self._func = func
+        self._next_node_id = 0
+
+    def build(self) -> WorkflowDefinition:
+        statements = self._parser.function.body
+        if statements and _is_docstring(statements[0]):
+            statements = statements[1:]
+
+        nodes: list[OperationNode] = []
+        for statement in statements:
+            if isinstance(statement, ast.Assign) and isinstance(
+                statement.value, ast.Call
+            ):
+                target = cast(ast.Name, statement.targets[0]).id
+                nodes.append(self._operation(statement.value, target))
+                continue
+            if isinstance(statement, ast.Expr) and isinstance(
+                statement.value, ast.Call
+            ):
+                nodes.append(self._operation(statement.value, None))
+                continue
+            raise NotImplementedError(
+                "Workflow definitions containing aliases or conditionals are "
+                "deferred to Slice 3"
+            )
+
+        module = self._func.__module__
+        return WorkflowDefinition(
+            id=f"{module}:{self._func.__qualname__}",
+            name=self._func.__name__,
+            module=module,
+            docstring=inspect.getdoc(self._func),
+            source=self._parser.source_span(self._parser.function),
+            root=WorkflowBlock(nodes=tuple(nodes)),
+        )
+
+    def _operation(self, call: ast.Call, target: str | None) -> OperationNode:
+        operation = self._parser.resolve_operation(call.func)
+        args = tuple(self._expression(argument) for argument in call.args)
+        kwargs = tuple(
+            WorkflowKeywordArgument(
+                name=cast(str, keyword.arg),
+                value=self._expression(keyword.value),
+            )
+            for keyword in call.keywords
+        )
+        self._next_node_id += 1
+        return OperationNode(
+            node_id=f"node-{self._next_node_id}",
+            assignment_target=target,
+            operation_id=operation.id,
+            operation_name=operation.name,
+            kind=operation.kind,
+            args=args,
+            kwargs=kwargs,
+            inputs=_definition_inputs((*args, *(item.value for item in kwargs))),
+            source=self._parser.source_span(call),
+        )
+
+    def _expression(self, node: ast.expr) -> WorkflowExpression:
+        source = self._parser.source_span(node)
+        if isinstance(node, ast.Constant):
+            return ScalarExpression(
+                value=cast(WorkflowScalar, node.value), source=source
+            )
+        if isinstance(node, ast.Name):
+            return WorkflowValueReference(name=node.id, source=source)
+        if isinstance(node, ast.Attribute):
+            return ContextFieldReference(field=node.attr, source=source)
+        if isinstance(node, ast.List):
+            return ListExpression(
+                items=tuple(self._expression(item) for item in node.elts),
+                source=source,
+            )
+        if isinstance(node, ast.Tuple):
+            return TupleExpression(
+                items=tuple(self._expression(item) for item in node.elts),
+                source=source,
+            )
+        if isinstance(node, ast.Dict):
+            return DictionaryExpression(
+                items=tuple(
+                    (
+                        self._expression(cast(ast.expr, key)),
+                        self._expression(value),
+                    )
+                    for key, value in zip(node.keys, node.values, strict=True)
+                ),
+                source=source,
+            )
+        if isinstance(node, ast.UnaryOp):
+            operand = self._expression(node.operand)
+            if not isinstance(operand, ScalarExpression) or not isinstance(
+                operand.value, (int, float)
+            ):
+                raise AssertionError("Validated unary numeric literal was malformed")
+            operator_value: Literal["+", "-"] = (
+                "+" if isinstance(node.op, ast.UAdd) else "-"
+            )
+            return UnaryNumericExpression(
+                operator=operator_value,
+                operand=operand,
+                source=source,
+            )
+        raise AssertionError(
+            f"Validated workflow expression was not handled: {ast.dump(node)}"
+        )
+
+
+def _is_docstring(statement: ast.stmt) -> bool:
+    return (
+        isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Constant)
+        and isinstance(statement.value.value, str)
+    )
+
+
+def _supports_straight_definition(function: ast.FunctionDef) -> bool:
+    statements = function.body
+    if statements and _is_docstring(statements[0]):
+        statements = statements[1:]
+    return all(
+        (isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call))
+        or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call))
+        for statement in statements
+    )
+
+
+def _definition_inputs(
+    expressions: tuple[WorkflowExpression, ...],
+) -> tuple[WorkflowValueReference, ...]:
+    inputs: list[WorkflowValueReference] = []
+    names: set[str] = set()
+
+    def collect(expression: WorkflowExpression) -> None:
+        if isinstance(expression, WorkflowValueReference):
+            if expression.name not in names:
+                names.add(expression.name)
+                inputs.append(expression)
+            return
+        if isinstance(expression, (ListExpression, TupleExpression)):
+            for item in expression.items:
+                collect(item)
+            return
+        if isinstance(expression, DictionaryExpression):
+            for _, value in expression.items:
+                collect(value)
+
+    for expression in expressions:
+        collect(expression)
+    return tuple(inputs)
+
+
+def _character_offset(line: str, byte_offset: int) -> int:
+    return len(line.encode("utf-8")[:byte_offset].decode("utf-8"))
 
 
 class _WorkflowCompiler:
@@ -394,6 +721,20 @@ class Workflow[T: BaseContext]:
         self._context_type = cast(type[T], context_type)
         self._parser = WorkflowParser(func, parameter.name, context_type)
         self._parser.validate()
+        self._definition = (
+            _WorkflowDefinitionBuilder(self._parser, func).build()
+            if _supports_straight_definition(self._parser.function)
+            else None
+        )
+
+    @property
+    def definition(self) -> WorkflowDefinition:
+        if self._definition is None:
+            raise NotImplementedError(
+                "Workflow definitions containing aliases or conditionals are "
+                "deferred to Slice 3"
+            )
+        return self._definition
 
     def validate_inputs(self, inputs: T | Mapping[str, Any], /) -> T:
         return self._context_type.model_validate(inputs)
