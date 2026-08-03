@@ -1,3 +1,5 @@
+import ast
+from dataclasses import FrozenInstanceError
 from dataclasses import fields
 from dataclasses import is_dataclass
 from importlib.util import module_from_spec
@@ -8,15 +10,16 @@ from typing import Any
 import polars as pl
 import pytest
 
+from polars_workbench import DecisionCase
+from polars_workbench import DecisionNode
+from polars_workbench import DecisionOutcome
+from polars_workbench import DecisionTreeDefinition
+from polars_workbench import DecisionTreeReference
+from polars_workbench import DecisionTreeSourceError
+from polars_workbench import DecisionTreeTransform
+from polars_workbench import Operation
 from polars_workbench import SourceSpan
-from polars_workbench.decision_tree import DecisionCase
-from polars_workbench.decision_tree import DecisionNode
-from polars_workbench.decision_tree import DecisionOutcome
-from polars_workbench.decision_tree import DecisionTreeDefinition
-from polars_workbench.decision_tree import DecisionTreeReference
-from polars_workbench.decision_tree import DecisionTreeSourceError
-from polars_workbench.decision_tree import DecisionTreeTransform
-from polars_workbench.decision_tree import decision_tree
+from polars_workbench import decision_tree
 from tests.fixtures import decision_tree_definition as definition_fixture
 from tests.fixtures import decision_tree_definition_helper as definition_helper
 from tests.fixtures.decision_tree_definition import classification
@@ -63,6 +66,54 @@ def test_public_decision_tree_values_are_non_executable() -> None:
 
     assert isinstance(DecisionTreeTransform.definition, property)
     assert DecisionTreeTransform.definition.fset is None
+
+
+def test_public_definition_is_transitively_immutable() -> None:
+    definition = classification.definition
+    root = definition.root
+    assert isinstance(root.then, DecisionOutcome)
+    assert isinstance(root.otherwise, DecisionCase)
+    assert isinstance(root.otherwise.then, DecisionTreeReference)
+
+    mutation_attempts = (
+        (definition, "name", "changed"),
+        (definition.source, "text", "changed"),
+        (root, "label", "Changed"),
+        (root.then, "id", "changed"),
+        (root.otherwise.then, "definition_id", "changed"),
+    )
+    for value, field_name, replacement in mutation_attempts:
+        with pytest.raises(FrozenInstanceError):
+            setattr(value, field_name, replacement)
+
+
+def test_public_definition_contains_only_definition_data() -> None:
+    definition = classification.definition
+    values = _values(definition)
+
+    assert not any(isinstance(value, pl.Expr) for value in values)
+    assert not any(isinstance(value, ast.AST) for value in values)
+    assert not any(isinstance(value, dict) for value in values)
+    assert not any(isinstance(value, list) for value in values)
+    assert not any(isinstance(value, Operation) for value in values)
+
+    definition_types = (
+        SourceSpan,
+        DecisionTreeDefinition,
+        DecisionCase,
+        DecisionOutcome,
+        DecisionTreeReference,
+    )
+    assert all(
+        isinstance(value, (str, int, type(None), *definition_types)) for value in values
+    )
+
+    client_field_names = {"kind", "opaque", "operation_id", "path"}
+    assert all(
+        client_field_names.isdisjoint(field.name for field in fields(value))
+        for value in values
+        if is_dataclass(value) and not isinstance(value, type)
+    )
 
 
 def test_missing_metadata_is_none_and_duplicate_display_metadata_is_allowed() -> None:

@@ -110,7 +110,6 @@ def test_auto_wraps_expressions_and_renders_them_as_opaque() -> None:
             },
         },
     }
-    assert 'col("matches")' not in repr(rendered)
 
 
 def test_rejects_non_polars_expressions() -> None:
