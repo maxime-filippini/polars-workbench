@@ -5,9 +5,7 @@ from tests.fixtures import fixture_source
 
 
 def analyze(fixture_name: str) -> list[tuple[str, int, str]]:
-    diagnostics = analyze_module(
-        ast.parse(fixture_source(f"flake8/{fixture_name}.py"))
-    )
+    diagnostics = analyze_module(ast.parse(fixture_source(f"flake8/{fixture_name}.py")))
     return [
         (diagnostic.code, diagnostic.line, diagnostic.message)
         for diagnostic in diagnostics
